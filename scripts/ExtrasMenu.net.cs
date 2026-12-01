@@ -1,4 +1,4 @@
-﻿// ExtrasMenu — «Меню возможностей» для GTA IV: трафик, починка машины, телепорт к метке,
+﻿// ExtrasMenu — «Меню возможностей» для GTA IV: бессмертие, трафик, починка машины, телепорт к метке,
 // быстрое сохранение и тур по 200 голубям (Flying Rats).
 // Для ScriptHookDotNet (GTA IV). Кладётся в папку <GTA IV>\scripts\
 //
@@ -290,8 +290,12 @@ public class ExtrasMenu : Script
     };
 
     // строки меню
-    const int RowTraffic = 0, RowPeds = 1, RowRepair = 2, RowWaypoint = 3, RowBack = 4, RowSave = 5,
-              RowPigeon = 6, RowPigeonNext = 7, RowPigeonUnmark = 8, RowCount = 9;
+    const int RowGod = 0, RowTraffic = 1, RowPeds = 2, RowRepair = 3, RowWaypoint = 4, RowBack = 5, RowSave = 6,
+              RowPigeon = 7, RowPigeonNext = 8, RowPigeonUnmark = 9, RowCount = 10;
+
+    // бессмертие: пока включено, каждый кадр держим Нико неуязвимым (полёт и смерть/возрождение его не сбивают)
+    bool god = false;
+    int nextGodTick = 0;
 
     const int Count = 200;
     readonly float[] px = new float[Count], py = new float[Count], pz = new float[Count], ph = new float[Count];
@@ -356,6 +360,7 @@ public class ExtrasMenu : Script
                 if (k == "Current" && int.TryParse(v, out n) && n >= 1 && n <= Count) current = n - 1;
                 else if (k == "Traffic" && int.TryParse(v, out n)) traffic = Math.Max(0, Math.Min(100, n));
                 else if (k == "Peds" && int.TryParse(v, out n)) peds = Math.Max(0, Math.Min(100, n));
+                else if (k == "God") god = v == "1";
                 else if (k == "Done")
                     foreach (string s in v.Split(','))
                         if (int.TryParse(s.Trim(), out n) && n >= 1 && n <= Count) done[n - 1] = true;
@@ -372,6 +377,7 @@ public class ExtrasMenu : Script
             for (int i = 0; i < Count; i++) if (done[i]) { if (list.Length > 0) list.Append(','); list.Append(i + 1); }
             File.WriteAllText(savePath,
                 "# Extras menu. Traffic/Peds — плотность в %, Done — голуби, отмеченные как убитые.\r\n" +
+                "God=" + (god ? "1" : "0") + "\r\n" +
                 "Traffic=" + traffic + "\r\nPeds=" + peds + "\r\n" +
                 "Current=" + (current + 1) + "\r\nDone=" + list + "\r\n", new UTF8Encoding(false));
         }
@@ -405,7 +411,8 @@ public class ExtrasMenu : Script
 
     void Change(int dir)
     {
-        if (selected == RowTraffic) { traffic = Math.Max(0, Math.Min(100, traffic + dir * 10)); densityTouched = true; SaveState(); }
+        if (selected == RowGod) ToggleGod();
+        else if (selected == RowTraffic) { traffic = Math.Max(0, Math.Min(100, traffic + dir * 10)); densityTouched = true; SaveState(); }
         else if (selected == RowPeds) { peds = Math.Max(0, Math.Min(100, peds + dir * 10)); densityTouched = true; SaveState(); }
         else if (selected == RowPigeon) { current = (current + dir + Count) % Count; SaveState(); }
     }
@@ -414,6 +421,7 @@ public class ExtrasMenu : Script
     {
         switch (selected)
         {
+            case RowGod: ToggleGod(); break;
             case RowTraffic: case RowPeds: Change(+1); break;
             case RowRepair: RepairCar(); break;
             case RowWaypoint: TeleportToWaypoint(); break;
@@ -423,6 +431,24 @@ public class ExtrasMenu : Script
             case RowPigeonNext: PigeonKilledNext(); break;
             case RowPigeonUnmark: done[current] = false; SaveState(); Notify(T("Mark removed", "Отметка снята"), 1500); break;
         }
+    }
+
+    // ---------- бессмертие ----------
+    void ToggleGod()
+    {
+        god = !god;
+        SaveState();
+        Ped me = Player.Character;
+        try
+        {
+            if (me != null && me.Exists())
+            {
+                me.Invincible = god;
+                if (god && me.isAlive) { me.Health = 200; me.Armor = 100; }   // включили — сразу полное здоровье и броня
+            }
+        }
+        catch (Exception) { }
+        Notify(god ? T("God mode ON", "Бессмертие включено") : T("God mode OFF", "Бессмертие выключено"), 1800);
     }
 
     Ped Me()
@@ -584,6 +610,19 @@ public class ExtrasMenu : Script
         if (cfg.Reload(false)) MenuKey = cfg.Key("Key_Extras", Keys.F10);
         if (jumpPhase == 1 && Environment.TickCount >= jumpAt) FinishJump();
 
+        // бессмертие держим каждый кадр: после возрождения, полёта (он сам снимает неуязвимость
+        // после приземления) или катсцены игра может её сбросить
+        if (god && Environment.TickCount >= nextGodTick)
+        {
+            nextGodTick = Environment.TickCount + 250;   // прочитать флаг нельзя (только запись), поэтому просто ставим заново
+            try
+            {
+                Ped me = Player.Character;
+                if (me != null && me.Exists() && me.isAlive) me.Invincible = true;
+            }
+            catch (Exception) { }
+        }
+
         // плотность трафика игра сбрасывает сама, поэтому держим её каждый кадр
         if (densityTouched)
         {
@@ -613,9 +652,12 @@ public class ExtrasMenu : Script
     {
         GTA.Graphics g = e.Graphics;
         DrawToast(g);
-        if (!open) return;
         g.Scaling = FontScaling.ScreenUnits;
         Color accent = cfg.Accent;
+        // пометка в углу, чтобы не забыть, что бессмертие включено
+        if (god && !open)
+            g.DrawText(T("GOD MODE", "БЕССМЕРТИЕ"), new RectangleF(0.70f, 0.015f, 0.285f, 0.03f), TextAlignment.Right, Color.FromArgb(200, accent), fSmall);
+        if (!open) return;
 
         float w = 0.36f, x = 0.5f - w / 2f, y = 0.17f, rowH = 0.034f;
         float h = 0.075f + rowH * RowCount + 0.022f + 0.140f;
@@ -640,6 +682,7 @@ public class ExtrasMenu : Script
             string label = "", value = "";
             switch (i)
             {
+                case RowGod: label = T("God mode", "Бессмертие"); value = "<  " + (god ? T("ON", "ВКЛ") : T("OFF", "ВЫКЛ")) + "  >"; break;
                 case RowTraffic: label = T("Traffic", "Трафик машин"); value = "<  " + traffic + "%  >"; break;
                 case RowPeds: label = T("Pedestrians", "Пешеходы"); value = "<  " + peds + "%  >"; break;
                 case RowRepair: label = T("Repair vehicle", "Починить машину"); value = "Enter"; break;
