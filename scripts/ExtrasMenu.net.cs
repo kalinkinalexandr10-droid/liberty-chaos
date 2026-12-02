@@ -296,6 +296,13 @@ public class ExtrasMenu : Script
     // бессмертие: пока включено, каждый кадр держим Нико неуязвимым (полёт и смерть/возрождение его не сбивают)
     bool god = false;
     int nextGodTick = 0;
+    // На мотоцикле неуязвимого персонажа игра «приклеивает» к седлу — он не слетает при аварии.
+    // Поэтому на байке (и ещё 4 с после, пока Нико кувыркается) вместо неуязвимости
+    // включаем защиту от урона и каждый кадр доливаем здоровье и броню.
+    int bikeUntil = 0;
+    bool bikeMode = false;
+    const int BikeGraceMs = 4000;
+    const int BikeHealth = 1000;   // запас здоровья на байке: удар об стену на скорости столько не снимает
 
     const int Count = 200;
     readonly float[] px = new float[Count], py = new float[Count], pz = new float[Count], ph = new float[Count];
@@ -445,10 +452,59 @@ public class ExtrasMenu : Script
             {
                 me.Invincible = god;
                 if (god && me.isAlive) { me.Health = 200; me.Armor = 100; }   // включили — сразу полное здоровье и броня
+                if (!god) { me.MakeProofTo(false, false, false, false, false); bikeMode = false; bikeUntil = 0; }
             }
         }
         catch (Exception) { }
         Notify(god ? T("God mode ON", "Бессмертие включено") : T("God mode OFF", "Бессмертие выключено"), 1800);
+    }
+
+    void UpdateGod()
+    {
+        int now = Environment.TickCount;
+        Ped me = Player.Character;
+        try
+        {
+            if (me == null || !me.Exists() || !me.isAlive) return;
+
+            bool onBike = false;
+            try { onBike = me.isInVehicle() && me.CurrentVehicle.Model.isBike; } catch (Exception) { }
+            if (onBike) bikeUntil = now + BikeGraceMs;
+            bool wantBike = now < bikeUntil;
+
+            if (wantBike)
+            {
+                if (!bikeMode)
+                {
+                    // переходим в «режим байка»: снимаем неуязвимость, чтобы Нико мог слететь
+                    me.Invincible = false;
+                    // защита от пуль, огня, взрывов и ударов — но НЕ от столкновений:
+                    // защита от столкновений гасит удар при аварии, и игре нечем выбить Нико из седла
+                    me.MakeProofTo(true, true, true, false, true);
+                    // SET_CHAR_CAN_BE_KNOCKED_OFF_BIKE здесь НЕ вызываем: в GTA IV это режим, а не да/нет,
+                    // и значение 1 «приклеивало» Нико к байку до перезапуска игры
+                    bikeMode = true;
+                }
+                // каждый кадр: большой запас здоровья и полная броня, чтобы даже авария на скорости не убила
+                if (me.Health < BikeHealth) me.Health = BikeHealth;
+                if (me.Armor < 100) me.Armor = 100;
+                return;
+            }
+
+            if (bikeMode)
+            {
+                me.MakeProofTo(false, false, false, false, false);
+                if (me.Health > 200) me.Health = 200;   // убираем «запас» — полоска здоровья снова обычная
+                bikeMode = false;
+                nextGodTick = 0;   // сразу вернуть обычную неуязвимость
+            }
+            if (now >= nextGodTick)
+            {
+                nextGodTick = now + 250;   // прочитать флаг нельзя (только запись), поэтому просто ставим заново
+                me.Invincible = true;
+            }
+        }
+        catch (Exception) { }
     }
 
     Ped Me()
@@ -612,16 +668,7 @@ public class ExtrasMenu : Script
 
         // бессмертие держим каждый кадр: после возрождения, полёта (он сам снимает неуязвимость
         // после приземления) или катсцены игра может её сбросить
-        if (god && Environment.TickCount >= nextGodTick)
-        {
-            nextGodTick = Environment.TickCount + 250;   // прочитать флаг нельзя (только запись), поэтому просто ставим заново
-            try
-            {
-                Ped me = Player.Character;
-                if (me != null && me.Exists() && me.isAlive) me.Invincible = true;
-            }
-            catch (Exception) { }
-        }
+        if (god) UpdateGod();
 
         // плотность трафика игра сбрасывает сама, поэтому держим её каждый кадр
         if (densityTouched)
